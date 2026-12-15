@@ -26,6 +26,7 @@
 # Saídas:
 #   - data/impacto_resultados.csv     (efeito médio nas duas abordagens)
 #   - data/impacto_pares.csv          (quem foi comparado com quem)
+#   - data/impacto_evento.csv         (efeito ano a ano, para o painel)
 #   - figuras/impacto_evento.png      (efeito ano a ano, antes e depois da entrada)
 # -----------------------------------------------------------------------------
 
@@ -294,6 +295,9 @@ grafico_evento <- ggplot(evento, aes(x = anos_desde_entrada, y = estimativa)) +
 	theme_minimal()
 
 ggsave(here("figuras/impacto_evento.png"), grafico_evento, width = 7, height = 7, dpi = 150)
+
+# as estimativas ano a ano também vão para uma tabela (o painel usa)
+write_csv(evento, here("data/impacto_evento.csv"))
 
 
 # 7. Como ler o resultado ----

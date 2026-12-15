@@ -1,0 +1,21 @@
+abordagem,anos_desde_entrada,estimativa,erro
+A. ingênua: comparação com todos os que nunca entraram,-5,-0.7596863180029233,0.12479881479395798
+A. ingênua: comparação com todos os que nunca entraram,-4,-0.6849658677952623,0.10420792211953209
+A. ingênua: comparação com todos os que nunca entraram,-3,-0.47631866533316014,0.08024950091289228
+A. ingênua: comparação com todos os que nunca entraram,-2,-0.2536995214121602,0.07501064398150832
+A. ingênua: comparação com todos os que nunca entraram,0,-0.2060630239648911,0.09263394292664714
+A. ingênua: comparação com todos os que nunca entraram,1,-0.29594441607437055,0.0718820345693001
+A. ingênua: comparação com todos os que nunca entraram,2,-0.35443887795802814,0.09135041053687855
+A. ingênua: comparação com todos os que nunca entraram,3,-0.574022118693287,0.07516424062268752
+A. ingênua: comparação com todos os que nunca entraram,4,-0.3683706118160498,0.09011543488155732
+B. pareada: comparação com quem teve a mesma trajetória,-5,-0.3400076722181822,0.1861897009979276
+B. pareada: comparação com quem teve a mesma trajetória,-4,-0.39054041626911273,0.16555729899841573
+B. pareada: comparação com quem teve a mesma trajetória,-3,-0.09108304882399117,0.12860482812869067
+B. pareada: comparação com quem teve a mesma trajetória,-2,-0.04047867434306629,0.12096679517011087
+B. pareada: comparação com quem teve a mesma trajetória,0,0.16312922391384216,0.13928276338829784
+B. pareada: comparação com quem teve a mesma trajetória,1,0.03777382366897055,0.14166906715481067
+B. pareada: comparação com quem teve a mesma trajetória,2,0.04790593811830502,0.15513970237200864
+B. pareada: comparação com quem teve a mesma trajetória,3,-0.0465800227967461,0.1498120709467942
+B. pareada: comparação com quem teve a mesma trajetória,4,0.07822264478690642,0.18069047370003988
+A. ingênua: comparação com todos os que nunca entraram,-1,0,0
+B. pareada: comparação com quem teve a mesma trajetória,-1,0,0

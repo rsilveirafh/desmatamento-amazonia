@@ -7,6 +7,8 @@
 #   - desmatamento anual (PRODES/INPE)
 #   - lista de municípios prioritários do MMA (Seixas 2026, Zenodo)
 #   - população, PIB e rebanho bovino (IBGE)
+#   - uso e cobertura da terra (MapBiomas, coleção 11)
+#   - internações por doenças respiratórias (DATASUS)
 #   - área e posição (centroide) de cada município (malha do IBGE)
 #
 # Saídas:
@@ -23,6 +25,7 @@ library(httr2)    # downloads
 library(jsonlite) # leitura de JSON
 library(purrr)    # repetir uma função para vários itens (map)
 library(readr)    # leitura e escrita de .csv
+library(readxl)   # leitura de planilhas do Excel
 library(sf)       # dados espaciais
 library(tidyr)    # completar e pivotar tabelas
 
@@ -186,7 +189,142 @@ populacao <- populacao |>
 	)
 
 
-# 4. Malha municipal: área e posição de cada município ----
+# 4. Uso e cobertura da terra (MapBiomas) ----
+
+# O PRODES mede só o corte de floresta na Amazônia. O MapBiomas mapeia todo o
+# território, ano a ano, e separa vegetação nativa (floresta, cerrado, campos),
+# pastagem, agricultura e o resto. Com ele dá para ver também o cerrado do
+# Tocantins, do Maranhão e do Mato Grosso.
+#
+# A tabela da coleção 11 traz a área (em hectares) de cada classe, em cada
+# município, de 1985 a 2025. Ela vem dentro de um .zip no Google Drive do
+# MapBiomas (link da página https://brasil.mapbiomas.org/estatisticas/).
+
+mapbiomas_zip <- baixa(
+	"https://drive.usercontent.google.com/download?id=1otOqymHuixvkRGVl65zTTNyfaHo46Gqk&export=download&confirm=t",
+	here("data-raw/mapbiomas_cobertura_col11.zip")
+)
+mapbiomas_xlsx <- unzip(mapbiomas_zip, exdir = here("data-raw"))
+
+# a aba COVERAGE_11 tem uma linha por bioma, município e classe, e uma coluna
+# por ano (y1985, y1986, ...); fico só com os municípios do painel e de 2007 em diante
+cobertura_bruta <- read_excel(mapbiomas_xlsx, sheet = "COVERAGE_11") |>
+	mutate(cod_ibge = as.integer(geocode)) |>
+	filter(cod_ibge %in% municipios$cod_ibge) |>
+	select(cod_ibge, biome, class_level_0, class_level_1, class_level_2,
+		   num_range("y", 2007:2025)) |>
+	pivot_longer(starts_with("y"), names_to = "ano", names_prefix = "y",
+				 names_transform = as.integer, values_to = "ha") |>
+	mutate(ha = coalesce(ha, 0))
+
+# 4.1. Áreas por ano, em km² (1 km² = 100 ha)
+#   veg_nativa_km2 : vegetação nativa (floresta, savana, campos, áreas alagadas)
+#   floresta_km2   : só as formações florestais
+#   pastagem_km2   : pastagem
+#   agricultura_km2: lavouras temporárias e perenes
+cobertura <- cobertura_bruta |>
+	summarise(
+		veg_nativa_km2 = sum(ha[class_level_1 %in% c("1. Forest", "2. Herbaceous and Shrubby Vegetation")]) / 100,
+		floresta_km2 = sum(ha[class_level_1 == "1. Forest"]) / 100,
+		pastagem_km2 = sum(ha[class_level_2 == "3.1. Pasture"]) / 100,
+		agricultura_km2 = sum(ha[class_level_2 == "3.2. Agriculture"]) / 100,
+		.by = c(cod_ibge, ano)
+	) |>
+	arrange(cod_ibge, ano) |>
+	# perda de vegetação nativa no ano: quanto a área nativa diminuiu em relação
+	# ao ano anterior (se aumentou, por regeneração, conto zero). É o
+	# "desmatamento" visto pelo MapBiomas, que inclui o cerrado.
+	mutate(perda_veg_nativa_km2 = pmax(lag(veg_nativa_km2) - veg_nativa_km2, 0),
+		   .by = cod_ibge) |>
+	filter(ano >= 2008)
+
+# 4.2. Quanto de cada município fica no bioma Cerrado (fixo no tempo)
+bioma <- cobertura_bruta |>
+	filter(ano == 2025) |>
+	summarise(ha = sum(ha), .by = c(cod_ibge, biome)) |>
+	mutate(pct_cerrado = 100 * sum(ha[biome == "Cerrado"]) / sum(ha), .by = cod_ibge) |>
+	distinct(cod_ibge, pct_cerrado)
+
+
+# 5. Saúde: internações por doenças respiratórias (DATASUS) ----
+
+# A fumaça das queimadas que acompanham o desmatamento piora a saúde
+# respiratória. Como indicador, uso as internações no SUS por doenças do
+# aparelho respiratório (capítulo X da CID-10), por município de residência e
+# ano de atendimento, do Sistema de Informações Hospitalares (SIH/SUS).
+#
+# Os números vêm do TabNet, o tabulador on-line do DATASUS. Ele não tem API:
+# a consulta é o mesmo formulário que se preenche no site, enviado por POST.
+# Cada arquivo "nrbrAAMM.dbf" é um mês de processamento, de jan/2008 a out/2026.
+
+arquivo_internacoes <- here("data-raw/datasus_internacoes_respiratorias.csv")
+
+if (!file.exists(arquivo_internacoes)) {
+	meses <- expand_grid(ano = 8:26, mes = 1:12) |>
+		filter(ano < 26 | mes <= 10) |>
+		mutate(arquivo = sprintf("nrbr%02d%02d.dbf", ano, mes)) |>
+		pull(arquivo)
+
+	# campos do formulário: linhas = municípios, colunas = ano de atendimento,
+	# filtros = capítulo X da CID-10 e municípios da Amazônia Legal
+	campos <- c(
+		Linha = "Município",
+		Coluna = "Ano_atendimento",
+		Incremento = "Internações",
+		setNames(meses, rep("Arquivos", length(meses))),
+		"SCapítulo_CID-10" = "10",
+		"SAmazônia_Legal" = "1",
+		formato = "prn",
+		mostre = "Mostra"
+	)
+
+	# o TabNet espera o texto em latin1 (o padrão antigo do Windows), não em
+	# UTF-8. As funções prontas do R codificam em UTF-8, então faço à mão: cada
+	# byte que não é letra, número ou - _ . ~ vira %XX
+	codifica <- \(x) {
+		vapply(iconv(x, "UTF-8", "latin1", toRaw = TRUE), \(bytes) {
+			paste(vapply(as.integer(bytes), \(b) {
+				letra <- rawToChar(as.raw(b))
+				if (grepl("^[A-Za-z0-9._~-]$", letra)) letra else sprintf("%%%02X", b)
+			}, ""), collapse = "")
+		}, "")
+	}
+	corpo <- paste(codifica(names(campos)), codifica(campos), sep = "=", collapse = "&")
+
+	resposta <- request("http://tabnet.datasus.gov.br/cgi/tabcgi.exe?sih/cnv/nrbr.def") |>
+		req_body_raw(corpo, type = "application/x-www-form-urlencoded") |>
+		req_timeout(600) |>
+		req_perform() |>
+		resp_body_string(encoding = "latin1")
+
+	# a tabela vem dentro de <PRE>, em linhas separadas por ponto e vírgula
+	tabela <- regmatches(resposta, regexpr("(?si)<pre>.*</pre>", resposta, perl = TRUE))
+	stopifnot("o TabNet não devolveu a tabela" = length(tabela) == 1)
+	tabela <- gsub("(?i)</?pre>", "", tabela, perl = TRUE)
+	writeLines(tabela, arquivo_internacoes)
+}
+
+# o código do município no DATASUS tem 6 dígitos (o do IBGE sem o último, que
+# é só um dígito verificador); "-" quer dizer zero. Fico com os anos completos.
+internacoes <- read_delim(arquivo_internacoes, delim = ";", na = "-",
+						  locale = locale(encoding = "UTF-8"), show_col_types = FALSE,
+						  col_types = cols(.default = "c")) |>
+	rename(municipio_sus = 1) |>
+	select(-Total) |>
+	filter(grepl("^[0-9]{6} ", municipio_sus)) |>
+	pivot_longer(-municipio_sus, names_to = "ano", values_to = "internacoes_resp",
+				 names_transform = as.integer) |>
+	mutate(
+		cod6 = substr(municipio_sus, 1, 6),
+		internacoes_resp = coalesce(as.integer(internacoes_resp), 0L)
+	) |>
+	filter(between(ano, 2008, 2025)) |>
+	inner_join(transmute(municipios, cod_ibge, cod6 = substr(cod_ibge, 1, 6)),
+			   by = join_by(cod6)) |>
+	select(cod_ibge, ano, internacoes_resp)
+
+
+# 6. Malha municipal: área e posição de cada município ----
 
 # Os polígonos dos municípios vêm da API de malhas do IBGE, um estado por vez.
 # Deles saem a área de cada município (para comparar municípios de tamanhos
@@ -224,7 +362,7 @@ area_centro <- malha |>
 st_write(malha, here("data/municipios.gpkg"), delete_dsn = TRUE, quiet = TRUE)
 
 
-# 5. Juntando tudo no painel ----
+# 7. Juntando tudo no painel ----
 
 painel <- desmatamento |>
 	left_join(select(municipios, cod_ibge, municipio), by = join_by(cod_ibge)) |>
@@ -233,6 +371,9 @@ painel <- desmatamento |>
 	left_join(populacao, by = join_by(cod_ibge, ano)) |>
 	left_join(pib, by = join_by(cod_ibge, ano)) |>
 	left_join(bovinos, by = join_by(cod_ibge, ano)) |>
+	left_join(cobertura, by = join_by(cod_ibge, ano)) |>
+	left_join(bioma, by = join_by(cod_ibge)) |>
+	left_join(internacoes, by = join_by(cod_ibge, ano)) |>
 	left_join(area_centro, by = join_by(cod_ibge)) |>
 	mutate(
 		uf = substr(cod_ibge, 1, 2),
@@ -246,7 +387,7 @@ painel <- desmatamento |>
 write_csv(painel, here("data/painel.csv"))
 
 
-# 6. Conferência rápida ----
+# 8. Conferência rápida ----
 
 # quantos municípios e anos entraram, e o desmatamento total de cada ano
 # (para comparar com as taxas oficiais do INPE)

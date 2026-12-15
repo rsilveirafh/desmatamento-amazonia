@@ -6,8 +6,10 @@ Description: Dependencias R dos scripts em R/ e do painel em app/. Nao e um paco
 License: MIT
 Encoding: UTF-8
 Imports:
+    bslib,
     cluster,
     dplyr,
+    DT,
     fixest,
     ggplot2,
     here,
@@ -17,6 +19,7 @@ Imports:
     purrr,
     ranger,
     readr,
+    readxl,
     sf,
     shiny,
     spatialsample,

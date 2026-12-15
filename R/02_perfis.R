@@ -36,45 +36,55 @@ malha <- st_read(here("data/municipios.gpkg"), quiet = TRUE)
 # 2. Variáveis que descrevem cada município ----
 
 # Resumo cada município num conjunto de números comparáveis, todos relativos
-# ao tamanho do município (por km²) ou da população. Uso dois períodos de
-# cinco anos: o "antigo" (2009 a 2013) e o "recente" (2019 a 2023).
+# ao tamanho do município (% da área) ou da população. O uso da terra e a perda
+# de vegetação vêm do MapBiomas, que enxerga também o cerrado (o PRODES só vê
+# floresta). Uso dois períodos de cinco anos: o "antigo" (2009 a 2013) e o
+# "recente" (2019 a 2023).
 #
-#   desmat_ate_2007_pct : % da área do município desmatada até 2007 (o passado)
-#   desmat_recente_pct  : % da área desmatada de 2019 a 2023 (o presente)
-#   tendencia           : quanto o desmatamento recente cresceu ou caiu em relação
-#                         ao antigo (log da razão: 0 = igual, > 0 = cresceu)
-#   bovinos_km2         : cabeças de gado por km², média de 2019 a 2023
-#   pib_per_capita      : PIB por pessoa (reais), média de 2019 a 2021
-#   dens_pop            : habitantes por km² em 2020
+#   veg_nativa_pct     : % do município ainda com vegetação nativa em 2023
+#   perda_recente_pct  : % da área que perdeu vegetação nativa de 2019 a 2023
+#   tendencia          : quanto a perda recente cresceu ou caiu em relação à
+#                        antiga (log da razão: 0 = igual, > 0 = cresceu)
+#   pastagem_pct       : % do município com pastagem em 2023
+#   agricultura_pct    : % do município com lavouras em 2023
+#   pib_per_capita     : PIB por pessoa (reais), média de 2019 a 2021
+#   dens_pop           : habitantes por km² em 2020
+#   internacoes_resp   : internações no SUS por doenças respiratórias por mil
+#                        habitantes, média de 2022 a 2024 (depois da pandemia,
+#                        que derrubou as internações em 2020 e 2021)
 
 perfil_municipios <- painel |>
 	summarise(
 		area = first(area_mun_km2),
-		desmat_ate_2007_pct = 100 * first(desmat_ate_2007_km2) / area,
-		desmat_antigo = sum(desmat_km2[ano %in% 2009:2013]),
-		desmat_recente = sum(desmat_km2[ano %in% 2019:2023]),
-		bovinos_km2 = mean(bovinos[ano %in% 2019:2023], na.rm = TRUE) / area,
+		veg_nativa_pct = 100 * veg_nativa_km2[ano == 2023] / area,
+		perda_antiga = sum(perda_veg_nativa_km2[ano %in% 2009:2013]),
+		perda_recente = sum(perda_veg_nativa_km2[ano %in% 2019:2023]),
+		pastagem_pct = 100 * pastagem_km2[ano == 2023] / area,
+		agricultura_pct = 100 * agricultura_km2[ano == 2023] / area,
 		pib_per_capita = mean(1000 * pib_mil_reais[ano %in% 2019:2021] /
 							  	populacao[ano %in% 2019:2021], na.rm = TRUE),
 		dens_pop = populacao[ano == 2020] / area,
+		internacoes_resp = mean(1000 * internacoes_resp[ano %in% 2022:2024] /
+									populacao[ano %in% 2022:2024]),
 		.by = c(cod_ibge, municipio, uf)
 	) |>
 	mutate(
-		desmat_recente_pct = 100 * desmat_recente / area,
-		# o 0,1 km² evita divisão por zero em município sem desmatamento
-		tendencia = log((desmat_recente + 0.1) / (desmat_antigo + 0.1))
+		perda_recente_pct = 100 * perda_recente / area,
+		# o 0,1 km² evita divisão por zero em município sem perda
+		tendencia = log((perda_recente + 0.1) / (perda_antiga + 0.1))
 	) |>
-	filter(if_all(c(bovinos_km2, pib_per_capita, dens_pop), is.finite))
+	filter(if_all(c(pib_per_capita, dens_pop, internacoes_resp), is.finite))
 
 # As variáveis têm distribuições muito assimétricas (poucos municípios com
 # valores enormes). O log suaviza isso, e a padronização (média 0, desvio 1)
-# deixa todas com o mesmo peso no agrupamento.
-variaveis <- c("desmat_ate_2007_pct", "desmat_recente_pct", "tendencia",
-			   "bovinos_km2", "pib_per_capita", "dens_pop")
+# deixa todas com o mesmo peso no agrupamento. A vegetação nativa (de 0 a 100%)
+# e a tendência (já em log) entram sem transformar.
+variaveis <- c("veg_nativa_pct", "perda_recente_pct", "tendencia", "pastagem_pct",
+			   "agricultura_pct", "pib_per_capita", "dens_pop", "internacoes_resp")
 
 matriz <- perfil_municipios |>
-	mutate(across(c(desmat_ate_2007_pct, desmat_recente_pct, bovinos_km2,
-					pib_per_capita, dens_pop), log1p)) |>
+	mutate(across(c(perda_recente_pct, pastagem_pct, agricultura_pct,
+					pib_per_capita, dens_pop, internacoes_resp), log1p)) |>
 	select(all_of(variaveis)) |>
 	scale()
 
@@ -89,7 +99,7 @@ distancias <- dist(matriz)
 
 silhuetas <- tibble(k = 2:8) |>
 	mutate(silhueta = sapply(k, \(k) {
-		agrupamento <- kmeans(matriz, centers = k, nstart = 50)
+		agrupamento <- kmeans(matriz, centers = k, nstart = 50, iter.max = 50)
 		mean(silhouette(agrupamento$cluster, distancias)[, "sil_width"])
 	}))
 
@@ -117,7 +127,7 @@ ggsave(here("figuras/perfis_silhueta.png"), grafico_silhueta, width = 6, height 
 # 4. Agrupamento final ----
 
 # 4.1. k-means com o k escolhido
-kmeans_final <- kmeans(matriz, centers = k_escolhido, nstart = 50)
+kmeans_final <- kmeans(matriz, centers = k_escolhido, nstart = 50, iter.max = 50)
 
 # 4.2. Conferência com outro método: agrupamento hierárquico (Ward).
 # Se os dois métodos concordam na maior parte dos municípios, os grupos não
@@ -145,34 +155,58 @@ caracteristicas <- as_tibble(matriz) |>
 	pivot_longer(-grupo, names_to = "variavel", values_to = "valor") |>
 	summarise(mediana = median(valor), .by = c(grupo, variavel)) |>
 	mutate(variavel = factor(variavel, levels = variaveis, labels = c(
-		"Desmatado até 2007 (%)", "Desmatado 2019-2023 (%)", "Tendência",
-		"Bovinos por km²", "PIB per capita", "Habitantes por km²"
+		"Vegetação nativa (%)", "Perda 2019-2023 (%)", "Tendência da perda",
+		"Pastagem (%)", "Agricultura (%)", "PIB per capita", "Habitantes por km²",
+		"Internações respiratórias"
 	)))
 
-tamanho_grupos <- count(perfis, grupo)
+# 5.1. Nome de cada grupo
+# O k-means numera os grupos em ordem aleatória, então dou nome pelo que os
+# caracteriza: o grupo com mais vegetação nativa é a "floresta conservada", o
+# com mais agricultura é a "agricultura", e o que sobra (mais pastagem e mais
+# perda recente) é a "pecuária".
+mediana_de <- \(nome) {
+	caracteristicas |>
+		filter(variavel == nome) |>
+		arrange(grupo) |>
+		pull(mediana)
+}
+
+grupo_floresta <- which.max(mediana_de("Vegetação nativa (%)"))
+grupo_agricultura <- setdiff(order(mediana_de("Agricultura (%)"), decreasing = TRUE),
+							 grupo_floresta)[1]
+nomes_grupos <- rep("Pecuária", k_escolhido)
+nomes_grupos[grupo_floresta] <- "Floresta conservada"
+nomes_grupos[grupo_agricultura] <- "Agricultura"
+
+perfis <- mutate(perfis, perfil = nomes_grupos[as.integer(grupo)])
+caracteristicas <- mutate(caracteristicas, perfil = nomes_grupos[as.integer(grupo)])
+
+tamanho_grupos <- count(perfis, perfil)
 print(tamanho_grupos)
 
-grafico_variaveis <- ggplot(caracteristicas, aes(x = variavel, y = grupo, fill = mediana)) +
+grafico_variaveis <- ggplot(caracteristicas, aes(x = variavel, y = perfil, fill = mediana)) +
 	geom_tile(color = "white") +
 	geom_text(aes(label = sprintf("%.1f", mediana)), size = 3) +
 	scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b", midpoint = 0) +
-	labs(x = NULL, y = "Grupo", fill = "Mediana\n(padronizada)",
+	labs(x = NULL, y = NULL, fill = "Mediana\n(padronizada)",
 		 title = "O que caracteriza cada grupo de municípios") +
 	theme_minimal() +
 	theme(axis.text.x = element_text(angle = 30, hjust = 1))
 
-ggsave(here("figuras/perfis_variaveis.png"), grafico_variaveis, width = 8, height = 4, dpi = 150)
+ggsave(here("figuras/perfis_variaveis.png"), grafico_variaveis, width = 9, height = 4, dpi = 150)
 
 
 # 6. Mapa ----
 
 mapa <- malha |>
-	left_join(select(perfis, cod_ibge, grupo), by = join_by(cod_ibge))
+	left_join(select(perfis, cod_ibge, perfil), by = join_by(cod_ibge))
 
 grafico_mapa <- ggplot(mapa) +
-	geom_sf(aes(fill = grupo), color = NA) +
-	scale_fill_brewer(palette = "Set2", na.value = "grey90") +
-	labs(fill = "Grupo", title = "Perfis de município na Amazônia Legal") +
+	geom_sf(aes(fill = perfil), color = NA) +
+	scale_fill_manual(values = c("Agricultura" = "#e6ab02", "Floresta conservada" = "#1b7837",
+								 "Pecuária" = "#d95f02"), na.value = "grey90") +
+	labs(fill = "Perfil", title = "Perfis de município na Amazônia Legal") +
 	theme_void()
 
 ggsave(here("figuras/perfis_mapa.png"), grafico_mapa, width = 7, height = 6, dpi = 150)
@@ -181,5 +215,5 @@ ggsave(here("figuras/perfis_mapa.png"), grafico_mapa, width = 7, height = 6, dpi
 # 7. Salvando ----
 
 perfis |>
-	select(cod_ibge, municipio, uf, grupo, all_of(variaveis)) |>
+	select(cod_ibge, municipio, uf, grupo, perfil, all_of(variaveis)) |>
 	write_csv(here("data/perfis.csv"))
