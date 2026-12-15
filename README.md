@@ -7,7 +7,7 @@ fez alguma diferença?**
 
 Tudo em R, com dados públicos, do download ao painel interativo. São 772 municípios da Amazônia Legal, de 2008 a 2026.
 
-**Painel interativo:** https://01a27ba0-e1dd-d150-d821-f6db3dddc52a.share.connect.posit.cloud/
+**Painel interativo:** https://rsilveirafh-desmatamento-amazonia.share.connect.posit.cloud
 
 ## Roteiro
 
