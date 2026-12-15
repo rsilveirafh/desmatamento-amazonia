@@ -1,0 +1,7 @@
+modelo,auc,auc_pr,precisao_top10,auc_novos,n_novos,validacao
+floresta,0.981,0.876,0.789,0.956,278,espacial (5 blocos)
+logistica,0.982,0.884,0.795,0.955,278,espacial (5 blocos)
+referencia,0.978,0.86,0.769,0.945,278,espacial (5 blocos)
+floresta,0.981,0.876,0.78,0.95,82,"tempo (treino até 2020, teste 2021-2025)"
+logistica,0.983,0.894,0.795,0.953,82,"tempo (treino até 2020, teste 2021-2025)"
+referencia,0.981,0.881,0.788,0.949,82,"tempo (treino até 2020, teste 2021-2025)"

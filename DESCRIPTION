@@ -1,0 +1,24 @@
+Type: project
+Package: desmatamento
+Title: Desmatamento nos municipios da Amazonia Legal
+Version: 0.1.0
+Description: Dependencias R dos scripts em R/ e do painel em app/. Nao e um pacote instalavel.
+License: MIT
+Encoding: UTF-8
+Imports:
+    cluster,
+    dplyr,
+    fixest,
+    ggplot2,
+    here,
+    httr2,
+    jsonlite,
+    plotly,
+    purrr,
+    ranger,
+    readr,
+    sf,
+    shiny,
+    spatialsample,
+    tidyr,
+    yardstick

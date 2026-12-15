@@ -1,0 +1,18 @@
+# R
+.Rproj.user/
+.Rhistory
+.RData
+.Renviron
+
+# dados brutos baixados (cada script em R/ refaz o download)
+data-raw/*
+!data-raw/README.md
+
+# local
+CLAUDE.md
+.claude/
+.planning/
+*.log
+
+# derivados grandes, refeitos pelo 01_base.R
+data/*.gpkg
