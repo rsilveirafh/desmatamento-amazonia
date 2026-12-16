@@ -18,7 +18,7 @@ Tudo em R, com dados públicos, do download ao painel interativo. São 772 munic
 | [`R/03_previsao.R`](R/03_previsao.R) | Quem vai estar entre os 10% que mais desmatam no ano seguinte? | classificação: regressão logística e random forest, com validação espacial e no tempo |
 | [`R/04_impacto.R`](R/04_impacto.R) | Entrar na lista de prioritários reduziu o desmatamento? | diferenças em diferenças com entrada escalonada (Sun e Abraham) e com pares de mesma trajetória |
 | [`R/05_dados_painel.R`](R/05_dados_painel.R) | — | prepara os dados do painel |
-| [`app/app.R`](app/app.R) | — | painel em Shiny com Plotly: mapa, história de cada município, perfis, risco e impacto |
+| [`app/app.R`](app/app.R) | — | painel em Shiny: uma reportagem com os resultados e uma sala de monitoramento (mapa ano a ano e ficha de cada município); gráficos desenhados com d3, em [`app/www/`](app/www/) |
 
 ## O que encontrei
 

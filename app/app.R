@@ -2,257 +2,415 @@
 # app.R
 # Painel interativo do desmatamento nos municípios da Amazônia Legal.
 #
-# Abas:
-#   - Mapa: um indicador por município, ano a ano (clicar leva ao município)
-#   - Município: a história de um município (desmatamento, uso da terra, saúde)
-#   - Perfis: os três tipos de município do agrupamento
-#   - Risco: a previsão de quem vai estar entre os que mais desmatam
-#   - Impacto: a lista de prioritários do MMA, antes e depois da entrada
-#   - Sobre: fontes e métodos
+# Três páginas:
+#   - Reportagem (início): a história em capítulos, com os números das
+#     análises (quando, onde, quem, o que vem, a lista funciona?)
+#   - Sala de monitoramento: mapa escuro ano a ano, linha do tempo, filtro por
+#     perfil e a ficha de cada município numa gaveta lateral
+#   - Sobre: fontes, métodos e ressalvas
 #
-# Os dados vêm de app/dados/, preparados pelo R/05_dados_painel.R.
+# Os textos e a ficha do município são escritos aqui, em R. Os gráficos são
+# desenhados no navegador, com a biblioteca d3 (arquivos em www/).
+# Os dados vêm de dados/ e de www/dados.json, preparados pelo R/05_dados_painel.R.
+#
 # Para rodar no computador: shiny::runApp("app")
 # -----------------------------------------------------------------------------
 
 
 # 0. Setup ----
 
-library(bslib)    # layout e tema (Bootstrap 5)
-library(dplyr)    # manipulação de dados
-library(DT)       # tabela interativa
-library(plotly)   # gráficos e mapa interativos
-library(readr)    # leitura de .csv
-library(shiny)    # o aplicativo
+library(bslib)     # layout e tema (Bootstrap 5)
+library(dplyr)     # manipulação de dados
+library(htmltools) # pedaços de HTML (textos com destaques)
+library(jsonlite)  # leitura do resumo em .json
+library(readr)     # leitura de .csv
+library(shiny)     # o aplicativo
 
-verde <- "#1b7837"
+# área de Pernambuco (IBGE), para dar escala ao total derrubado
+area_pernambuco_km2 <- 98068
 
-# siglas das UFs da Amazônia Legal, pelo código do IBGE
-siglas_uf <- c("11" = "RO", "12" = "AC", "13" = "AM", "14" = "RR", "15" = "PA",
-			   "16" = "AP", "17" = "TO", "21" = "MA", "51" = "MT")
+# cores dos perfis (as mesmas do www/graficos.js)
+cores_perfil <- c("Floresta conservada" = "#0F7A4C", "Pecuária" = "#C27A26",
+				  "Agricultura" = "#6A55A8")
 
-cores_perfil <- c("Agricultura" = "#e6ab02", "Floresta conservada" = "#1b7837",
-				  "Pecuária" = "#d95f02")
+# textos curtos que descrevem cada perfil (conferidos com as medianas do 02_perfis.R)
+descricao_perfis <- c(
+	"Floresta conservada" = "Muita mata em pé, em municípios enormes do Amazonas e do Pará. Por serem grandes, alguns ainda estão entre os que mais derrubam.",
+	"Pecuária" = "Do Maranhão a Rondônia, passando pelo sul do Pará: pasto em boa parte do território e a maior perda recente de vegetação.",
+	"Agricultura" = "Lavoura no Mato Grosso e no Tocantins: perda recente menor que na pecuária e PIB por pessoa bem mais alto."
+)
 
 
 # 1. Banco de dados ----
 
-painel <- read_csv("dados/painel.csv", show_col_types = FALSE) |>
-	mutate(uf = siglas_uf[as.character(uf)],
-		   nome = paste0(municipio, " (", uf, ")"))
+# 1.1. Resumo: o mesmo arquivo que o navegador usa para desenhar os gráficos
+resumo_geral <- read_json("www/dados.json", simplifyVector = TRUE)
+resumo <- resumo_geral$resumo
+totais <- resumo_geral$totais
+anos <- resumo_geral$anos
+impacto <- resumo_geral$impacto_resultados
 
+# municípios do que mais desmatou para o que menos desmatou (2008 a 2026)
+municipios <- resumo_geral$municipios |>
+	mutate(nome = paste0(municipio, " (", uf, ")"),
+		   desmat_ultimo_ano = vapply(serie, \(x) x[length(x)], numeric(1)),
+		   posicao_acum = row_number())
+
+# 1.2. Painel município × ano, para a ficha (uso da terra e saúde)
 perfis <- read_csv("dados/perfis.csv", show_col_types = FALSE)
-risco <- read_csv("dados/risco.csv", show_col_types = FALSE)
-impacto <- read_csv("dados/impacto_evento.csv", show_col_types = FALSE)
 
-ano_previsto <- risco$ano_previsto[1]
+painel <- read_csv("dados/painel.csv", show_col_types = FALSE) |>
+	left_join(select(perfis, cod_ibge, perfil), by = "cod_ibge")
 
-# Os limites dos municípios ficam em www/municipios.geojson. O mapa recebe só
-# o endereço do arquivo, e o navegador baixa o arquivo direto: se o R tivesse
-# de converter os polígonos em texto a cada mapa, o painel ficaria lento.
-municipios_geo <- "municipios.geojson"
+# mediana de cada perfil, ano a ano: a régua da ficha
+mediana_perfil <- painel |>
+	group_by(perfil, ano) |>
+	summarise(mediana = median(desmat_km2), .groups = "drop")
 
-# lista de municípios para a caixa de busca: "Altamira (PA)" -> código
-lista_municipios <- painel |>
-	distinct(cod_ibge, nome) |>
-	arrange(nome)
-lista_municipios <- setNames(lista_municipios$cod_ibge, lista_municipios$nome)
+# 1.3. Números que aparecem nos textos
+ultimo_ano <- max(anos)
+total_ano <- function(ano) totais$desmat[totais$ano == ano]
+queda_pct <- round(100 * (1 - total_ano(ultimo_ano) / total_ano(min(anos))))
 
-# indicadores do mapa: nome que aparece -> coluna da tabela
-indicadores <- c(
-	"Desmatamento de floresta, PRODES (km²)" = "desmat_km2",
-	"Perda de vegetação nativa, MapBiomas (km²)" = "perda_veg_nativa_km2",
-	"Vegetação nativa (% do município)" = "veg_nativa_pct",
-	"Pastagem (% do município)" = "pastagem_pct",
-	"Agricultura (% do município)" = "agricultura_pct",
-	"Internações respiratórias (por mil hab.)" = "internacoes_mil_hab",
-	"Na lista de prioritários do MMA" = "prioritario",
-	"Perfil do município" = "perfil",
-	"Risco previsto para o ano seguinte" = "risco"
-)
+# o pico depois da queda de 2008 a 2012
+pior_ano <- totais |>
+	filter(ano > 2012) |>
+	slice_max(desmat) |>
+	pull(ano)
 
-# indicadores que não mudam com o ano (o seletor de ano fica de lado)
-indicadores_fixos <- c("perfil", "risco")
+ingenua <- impacto[1, ]
+pareada <- impacto[2, ]
 
 
 # 2. Funções acessórias ----
 
-# 2.1. Escalas de cor do mapa: do valor mais baixo (claro) ao mais alto (escuro)
-escalas <- list(
-	vermelho = list(list(0, "#fff5f0"), list(0.5, "#fb6a4a"), list(1, "#67000d")),
-	vermelho_forte = list(list(0, "#fff5f0"), list(0.05, "#fcbba1"), list(0.2, "#fb6a4a"),
-						  list(0.5, "#cb181d"), list(1, "#67000d")),
-	verde = list(list(0, "#f7fcf5"), list(0.5, "#74c476"), list(1, "#00441b")),
-	laranja = list(list(0, "#fff7ec"), list(0.5, "#fdae6b"), list(1, "#a63603")),
-	amarelo = list(list(0, "#ffffe5"), list(0.5, "#fec44f"), list(1, "#993404")),
-	azul = list(list(0, "#f7fbff"), list(0.5, "#6baed6"), list(1, "#08306b")),
-	lista = list(list(0, "#f0f0f0"), list(1, "#b2182b"))
-)
-
-# 2.2. Mapa coroplético de uma coluna numérica
-mapa_numerico <- function(dados, titulo, escala = escalas$vermelho, zmax = NULL) {
-	plot_ly(
-		dados, type = "choropleth", source = "mapa",
-		geojson = municipios_geo, featureidkey = "properties.cod_ibge",
-		locations = ~cod_ibge, z = ~valor, customdata = ~cod_ibge,
-		zmin = 0, zmax = zmax %||% max(dados$valor, na.rm = TRUE),
-		colorscale = escala,
-		text = ~paste0(nome, "<br>", format(round(valor, 2), big.mark = ".", decimal.mark = ",")),
-		hoverinfo = "text",
-		marker = list(line = list(width = 0.2, color = "white")),
-		colorbar = list(title = list(text = titulo, side = "right"), thickness = 12)
-	) |>
-		layout(geo = list(fitbounds = "locations", visible = FALSE),
-			   margin = list(l = 0, r = 0, t = 0, b = 0)) |>
-		config(displaylogo = FALSE)
+# 2.1. Números no padrão brasileiro (1.234,5)
+num_br <- function(x, digitos = 0) {
+	formatC(round(x, digitos), format = "f", digits = digitos, big.mark = ".",
+			decimal.mark = ",")
 }
 
-# 2.3. Faixas cinzas nos anos em que o município estava na lista do MMA
-faixas_lista <- function(anos_na_lista) {
-	lapply(anos_na_lista, \(a) list(
-		type = "rect", xref = "x", yref = "paper",
-		x0 = a - 0.5, x1 = a + 0.5, y0 = 0, y1 = 1,
-		fillcolor = "grey", opacity = 0.12, line = list(width = 0)
-	))
+# 2.2. Texto com destaques colados, sem espaço sobrando: o htmltools põe uma
+# quebra de linha entre cada pedaço de um parágrafo, e ela vira espaço na tela
+# ("1º ." em vez de "1º.")
+colado <- function(...) {
+	partes <- lapply(list(...), \(x) {
+		if (inherits(x, c("shiny.tag", "shiny.tag.list", "html"))) as.character(x)
+		else htmlEscape(as.character(x))
+	})
+	HTML(paste0(unlist(partes), collapse = ""))
 }
 
-# 2.4. Formatação de números no padrão brasileiro
-num_br <- function(x, digitos = 1) {
-	format(round(x, digitos), big.mark = ".", decimal.mark = ",", nsmall = digitos)
+# 2.3. Um passo da rolagem: o texto de um período, que acende a curva
+passo <- function(inicio, fim, ...) {
+	div(class = "passo", `data-inicio` = inicio, `data-fim` = fim,
+		div(span(class = "anos", paste0(inicio, "–", fim)), ...))
+}
+
+# 2.4. Link que abre a ficha do município na sala
+link_municipio <- function(cod, nome) a(href = paste0("#municipio-", cod), nome)
+
+# 2.5. Bolinha com a cor do perfil + nome
+chip_perfil <- function(perfil) {
+	span(class = "chip", style = paste0("--c:", cores_perfil[[perfil]]), perfil)
+}
+
+# 2.6. Cartão de um perfil: mapinha (desenhado no navegador) e as medianas
+cartao_perfil <- function(p) {
+	medianas <- perfis |>
+		filter(perfil == p) |>
+		summarise(veg = median(veg_nativa_pct), past = median(pastagem_pct),
+				  pib = median(pib_per_capita), n = n())
+	div(
+		div(class = "perfil-mapa", `data-perfil` = p),
+		h3(chip_perfil(p)),
+		p(colado(span(class = "n", paste(medianas$n, "municípios.")), " Na mediana: ",
+				 num_br(medianas$veg), "% de vegetação nativa, ", num_br(medianas$past),
+				 "% de pasto e PIB de R$ ", num_br(medianas$pib / 1000), " mil por pessoa. ",
+				 descricao_perfis[[p]]))
+	)
 }
 
 
 # 3. Interface ----
 
-ui <- page_navbar(
-	title = "Desmatamento na Amazônia Legal",
-	theme = bs_theme(version = 5, primary = verde),
-	id = "abas",
+# 3.1. Reportagem ----
 
-	# 3.1. Mapa
-	nav_panel(
-		"Mapa",
-		layout_sidebar(
-			sidebar = sidebar(
-				width = 300,
-				selectInput("indicador", "Indicador", choices = indicadores),
-				conditionalPanel(
-					"!['perfil', 'risco'].includes(input.indicador)",
-					sliderInput("ano", "Ano", min = 2008, max = 2026, value = 2022,
-								step = 1, sep = "", animate = animationOptions(interval = 1200))
-				),
-				helpText("O ano do PRODES vai de agosto a julho e leva o nome do ano em que termina.",
-						 "MapBiomas e DATASUS vão até 2025."),
-				helpText("Clique num município para ver a história dele.")
-			),
-			card(full_screen = TRUE, plotlyOutput("mapa", height = "650px"))
-		)
-	),
+# tabela dos 15 com mais risco de estar entre os 10% que mais desmatam no ano seguinte
+maior_risco <- municipios |>
+	filter(posicao_risco <= 15) |>
+	arrange(posicao_risco)
 
-	# 3.2. Município
-	nav_panel(
-		"Município",
-		layout_columns(
-			col_widths = c(4, 8),
-			selectizeInput("municipio", "Município", choices = lista_municipios,
-						   selected = lista_municipios[["Altamira (PA)"]]),
-			uiOutput("resumo_municipio")
+tabela_risco <- tags$table(
+	class = "risco",
+	tags$thead(tags$tr(tags$th(class = "num", "#"), tags$th("Município"),
+					   tags$th(class = "num", paste("Derrubado em", ultimo_ano)),
+					   tags$th("Lista do MMA"))),
+	tags$tbody(lapply(seq_len(nrow(maior_risco)), \(i) {
+		m <- maior_risco[i, ]
+		tags$tr(class = if (m$prior == 0) "fora",
+				tags$td(class = "num", m$posicao_risco),
+				tags$td(link_municipio(m$cod_ibge, m$nome)),
+				tags$td(class = "num", paste(num_br(m$desmat_ultimo_ano), "km²")),
+				tags$td(class = "selo", if (m$prior == 1) "já esteve" else "nunca esteve"))
+	}))
+)
+
+pagina_historia <- div(
+	class = "historia",
+	a(class = "ir-sala", href = "#sala", "Entrar na sala de monitoramento"),
+
+	# capa
+	tags$header(
+		class = "capa",
+		div(
+			h1("Dezenove anos de floresta no chão"),
+			p(class = "linha-fina",
+			  paste0("De 2008 a ", ultimo_ano, ", os satélites do INPE registraram ",
+			  	   num_br(resumo$total_km2), " km² de floresta derrubada na Amazônia Legal: ",
+			  	   "cerca de ", num_br(resumo$total_km2 / area_pernambuco_km2, 1),
+			  	   " vezes a área de Pernambuco.")),
+			p(class = "assinatura", "Ricardo Silveira-Filho, dezembro de 2026", br(),
+			  "Exploração pessoal com dados públicos"),
+			a(class = "rolar", href = "#quando", onclick = "document.getElementById('quando').scrollIntoView({behavior:'smooth'}); return false;",
+			  "Role para ler ↓")
 		),
-		layout_columns(
-			col_widths = c(6, 6, 6, 6),
-			card(card_header("Desmatamento por ano (km²)"), plotlyOutput("graf_desmat", height = "300px")),
-			card(card_header("Uso da terra (% do município)"), plotlyOutput("graf_uso", height = "300px")),
-			card(card_header("Internações por doenças respiratórias (por mil hab.)"),
-				 plotlyOutput("graf_saude", height = "300px")),
-			card(card_header("Como ler"),
-				 p("As faixas cinzas marcam os anos em que o município estava na lista de",
-				   "prioritários do MMA."),
-				 p("O PRODES mede só o corte raso de floresta. O MapBiomas mede a perda de toda",
-				   "a vegetação nativa (floresta, cerrado e campos) e por isso costuma dar mais."),
-				 p("As internações caíram em 2020 e 2021 por causa da pandemia, não do ar."))
-		)
+		div(div(class = "mapa-capa", id = "capa-mapa"),
+			div(class = "legenda-rampa", id = "capa-legenda"))
 	),
 
-	# 3.3. Perfis
-	nav_panel(
-		"Perfis",
-		layout_columns(
-			col_widths = c(8, 4),
-			card(full_screen = TRUE, plotlyOutput("graf_perfis", height = "600px")),
-			card(
-				card_header("Três tipos de município"),
-				p(strong("Pecuária:"), "muita pastagem, mais perda recente de vegetação e mais",
-				  "gente por km². Pará, Rondônia, Acre e Maranhão."),
-				p(strong("Agricultura:"), "lavouras de grãos, PIB per capita alto e pouca gente.",
-				  "Mato Grosso e Tocantins."),
-				p(strong("Floresta conservada:"), "quase toda a área ainda com vegetação nativa e",
-				  "pouca perda. Amazonas, Amapá, Roraima e oeste do Pará."),
-				p("Os grupos saíram de um k-means sobre oito variáveis padronizadas (uso da terra,",
-				  "perda de vegetação, PIB, população e internações). São faixas de um gradiente,",
-				  "não tipos estanques: a silhueta média é baixa (0,23)."),
-				p("As internações respiratórias quase não diferem entre os grupos.")
+	# quando
+	tags$section(
+		class = "capitulo", id = "quando",
+		div(class = "largo",
+			div(class = "pergunta", "Quando"),
+			h2("A queda, a volta e a nova queda"),
+			div(class = "guiada",
+				div(
+					passo(2008, 2012,
+						  paste0("Em quatro anos, a taxa cai de ", num_br(total_ano(2008)), " para ",
+						  	   num_br(total_ano(2012)), " km². São os anos do plano federal contra o ",
+						  	   "desmatamento, da lista de municípios prioritários e do crédito rural condicionado.")),
+					passo(2013, 2018,
+						  paste0("A queda para e o desmatamento volta a subir devagar, até passar de ",
+						  	   num_br(total_ano(2018)), " km² em 2018.")),
+					passo(2019, pior_ano,
+						  paste0("Em 2019 dá um salto, e em ", pior_ano, " chega a ", num_br(total_ano(pior_ano)),
+						  	   " km², quase o mesmo nível de 2008.")),
+					passo(pior_ano + 1, ultimo_ano,
+						  paste0("Nova queda, forte: ", num_br(total_ano(ultimo_ano)), " km² em ", ultimo_ano,
+						  	   ", ", queda_pct, "% abaixo de 2008 e o menor valor da série."),
+						  br(), a(class = "para-sala", href = paste0("#sala-", pior_ano),
+						  		"Ver o mapa ano a ano na sala"))
+				),
+				div(class = "grafico", div(id = "quando-curva"))
 			)
 		)
 	),
 
-	# 3.4. Risco
-	nav_panel(
-		"Risco",
-		layout_columns(
-			col_widths = c(6, 6),
-			card(
-				card_header(paste("Os 20 municípios de maior risco em", ano_previsto)),
-				plotlyOutput("graf_risco", height = "550px")
-			),
-			card(
-				card_header("Todos os municípios"),
-				p("Risco: probabilidade, segundo uma random forest, de o município estar entre",
-				  "os 10% que mais desmatam no ano seguinte. O modelo acerta muito (AUC de 0,98),",
-				  "mas quase todo o acerto vem de uma regra simples: quem desmatou muito este ano",
-				  "desmata muito no próximo."),
-				DTOutput("tabela_risco")
-			)
-		)
+	# onde
+	tags$section(
+		class = "capitulo",
+		div(class = "texto",
+			div(class = "pergunta", "Onde"),
+			h2(paste0(num_br(resumo$pct_10pct, 1), "% do desmatamento ficou em ",
+					  resumo$n_10pct, " municípios")),
+			p(paste0("Cada traço abaixo é um município, do que mais derrubou ao que menos derrubou de 2008 a ",
+					 ultimo_ano, ". Os primeiros 10% somam quase três quartos de tudo; a maioria dos outros mal aparece."))),
+		div(class = "largo", div(class = "fila", id = "onde-fila")),
+		div(class = "texto",
+			tags$ol(class = "lista-nomes",
+					lapply(1:10, \(i) tags$li(colado(paste0(i, ". "),
+													 link_municipio(municipios$cod_ibge[i], municipios$nome[i]), " ",
+													 span(paste(num_br(municipios$acum[i]), "km²")))))))
 	),
 
-	# 3.5. Impacto
-	nav_panel(
-		"Impacto",
-		layout_columns(
-			col_widths = c(7, 5),
-			card(full_screen = TRUE, plotlyOutput("graf_impacto", height = "600px")),
-			card(
-				card_header("Entrar na lista de prioritários reduziu o desmatamento?"),
-				p("Comparando com todos os municípios que nunca entraram na lista (em cinza), a",
-				  "entrada parece reduzir o desmatamento em 37%. Mas o desmatamento de quem entrou",
-				  "vinha subindo forte nos anos anteriores: o critério de entrada escolhe quem",
-				  "acabou de ter um pico, e depois de um pico ele tende a cair de qualquer jeito."),
-				p("Comparando cada município que entrou com outro que teve a mesma trajetória nos",
-				  "três anos anteriores e não entrou (em verde), a queda some: +6%, com intervalo",
-				  "de 95% de −16% a +32%."),
-				p("Limites: a turma de 2008, a mais estudada, fica de fora (a série municipal",
-				  "começa em 2008); os pares não ficam perfeitos; são 49 municípios.")
-			)
-		)
+	# quem
+	tags$section(
+		class = "capitulo",
+		div(class = "texto",
+			div(class = "pergunta", "Quem"),
+			h2("Três tipos de município"),
+			p(paste("Agrupei os municípios por oito características: quanto de vegetação nativa resta,",
+					"quanto perdeu nos últimos anos, quanto é pasto ou lavoura, PIB por pessoa, densidade",
+					"de gente e internações por doença respiratória. Saíram três perfis."))),
+		div(class = "largo",
+			div(class = "tres", lapply(names(cores_perfil), cartao_perfil)),
+			a(class = "para-sala", href = "#sala", "Filtrar por perfil na sala"))
 	),
 
-	# 3.6. Sobre
-	nav_panel(
-		"Sobre",
-		card(
-			card_header("Sobre este painel"),
-			p("Exploração pessoal, por curiosidade, com dados públicos de 772 municípios da",
-			  "Amazônia Legal, de 2008 a 2026. Código, métodos e ressalvas em",
-			  a("github.com/rsilveirafh/desmatamento-amazonia",
-				href = "https://github.com/rsilveirafh/desmatamento-amazonia", target = "_blank"), "."),
-			tags$ul(
-				tags$li("Desmatamento de floresta: PRODES/INPE (TerraBrasilis)."),
-				tags$li("Uso e cobertura da terra: MapBiomas, coleção 11."),
-				tags$li("Internações por doenças do aparelho respiratório: SIH/SUS, DATASUS (TabNet)."),
-				tags$li("População, PIB e rebanho: IBGE (SIDRA); limites municipais: IBGE."),
-				tags$li("Lista de municípios prioritários: Seixas (2026), Zenodo, doi:10.5281/zenodo.24092794.")
-			),
-			p("Ricardo Rodrigues da Silveira Filho")
-		)
+	# o que vem
+	tags$section(
+		class = "capitulo",
+		div(class = "texto",
+			div(class = "pergunta", "O que vem"),
+			h2(paste("Quem deve liderar em", resumo$ano_previsto)),
+			p(paste0("Treinei um modelo para prever quais municípios vão estar entre os 10% que mais ",
+					 "desmatam no ano seguinte. Ele acerta muito (AUC de ", num_br(resumo$auc_modelo, 3),
+					 "), mas quase só repete o óbvio: apostar em quem desmatou muito este ano ",
+					 "já chega a ", num_br(resumo$auc_referencia, 3), ". Dos 15 de maior risco, ",
+					 resumo$top15_na_lista, " já estiveram na lista de prioritários do governo.",
+					 if (length(resumo$top15_fora)) paste0(" A exceção é ", paste(resumo$top15_fora, collapse = ", "), "."))),
+			tabela_risco,
+			p(class = "nota", "Clique num município para abrir a ficha dele."))
+	),
+
+	# a lista funciona?
+	tags$section(
+		class = "capitulo",
+		div(class = "texto",
+			div(class = "pergunta", "A lista funciona?"),
+			h2("Um efeito que some quando a comparação é justa"),
+			p(paste0("Comparando quem entrou na lista de prioritários com todos os que nunca entraram, ",
+					 "o desmatamento cai ", num_br(abs(ingenua$efeito_pct)), "% depois da entrada. ",
+					 "Mas quem entra já vinha em queda antes. Quando comparo cada município com outro que ",
+					 "tinha a mesma trajetória, o efeito fica em +", num_br(pareada$efeito_pct),
+					 "%, com intervalo de −", num_br(abs(pareada$ic95_inf_pct)), "% a +",
+					 num_br(pareada$ic95_sup_pct), "%: não dá para dizer que a lista, sozinha, mudou alguma coisa."))),
+		div(class = "texto", style = "max-width:820px", div(id = "impacto-grafico"))
+	),
+
+	# fim
+	tags$footer(
+		class = "fim",
+		div(class = "texto",
+			h2(paste("Explore os", resumo$n_municipios, "municípios")),
+			p(paste0("Na sala de monitoramento, o mapa anda ano a ano, de 2008 a ", ultimo_ano,
+					 ". Dá para filtrar por perfil e abrir a ficha de cada município.")),
+			a(class = "botao-sala", href = "#sala", "Entrar na sala"),
+			p(class = "fontes",
+			  colado("Fontes: PRODES/INPE (TerraBrasilis), MapBiomas coleção 11, IBGE (SIDRA e malhas), ",
+			  	   "SIH/SUS (TabNet) e lista de municípios prioritários do MMA. ",
+			  	   a(href = "#sobre", "Métodos e ressalvas"), ". Código em R: ",
+			  	   a(href = "https://github.com/rsilveirafh/desmatamento-amazonia", target = "_blank",
+			  	     "github.com/rsilveirafh/desmatamento-amazonia"), ".")))
+	)
+)
+
+# 3.2. Sala de monitoramento ----
+
+pagina_sala <- div(
+	class = "sala",
+	div(
+		class = "grade-sala",
+		tags$header(
+			class = "topo",
+			h1("Desmatamento na Amazônia Legal"),
+			span(class = "sub", paste0(resumo$n_municipios, " municípios, ano a ano, de 2008 a ", ultimo_ano)),
+			tags$nav(
+				tags$input(class = "busca", id = "sala-busca", list = "sala-nomes", type = "search",
+						   placeholder = "Procure um município", `aria-label` = "Procure um município"),
+				tags$datalist(id = "sala-nomes"),
+				a(href = "#historia", "Reportagem"),
+				a(href = "#sobre", "Sobre os dados")
+			)
+		),
+		div(class = "palco",
+			div(id = "sala-mapa"),
+			div(class = "legenda-rampa", id = "sala-legenda")),
+		tags$aside(
+			class = "trilho",
+			div(div(class = "ano-grande", id = "sala-ano"),
+				div(class = "total", id = "sala-total"),
+				div(class = "variacao", id = "sala-variacao")),
+			div(h2("Perfil dos municípios"),
+				div(class = "filtros", id = "sala-filtros")),
+			div(h2(id = "sala-titulo-top"),
+				tags$ol(class = "top", id = "sala-top")),
+			p(class = "dica-clique", "Clique num município, no mapa ou na lista, para abrir a ficha.")
+		),
+		div(class = "tempo",
+			tags$button(class = "tocar", id = "sala-tocar", type = "button",
+						`aria-label` = "Tocar a linha do tempo", "▶"),
+			div(class = "barras", id = "sala-barras", role = "group", `aria-label` = "Escolha o ano"))
+	),
+
+	# a ficha do município, que desliza da direita
+	tags$aside(
+		class = "gaveta", id = "ficha", `aria-hidden` = "true", `aria-label` = "Ficha do município",
+		tags$button(class = "fechar", type = "button", `aria-label` = "Fechar a ficha", "×"),
+		div(class = "cabeca", uiOutput("ficha_cabeca"), div(id = "ficha-mapa")),
+		uiOutput("ficha_frases"),
+		div(class = "graficos",
+			h3("Desmatamento por ano (PRODES)"),
+			div(class = "legenda-ficha",
+				span(tags$i(style = "background:#C2381F"), "derrubado no município (km²)"),
+				span(tags$i(class = "tracejado"), "mediana do perfil")),
+			div(id = "ficha-desmat"),
+			h3("Vegetação nativa, pasto e lavoura (% da área, MapBiomas)"),
+			div(id = "ficha-uso"),
+			h3("Internações por doença respiratória (por mil habitantes, SUS)"),
+			div(id = "ficha-saude"),
+			p(class = "nota", "Em 2020 e 2021 as internações caem em todo o país por causa da pandemia de covid-19."))
+	)
+)
+
+# 3.3. Sobre ----
+
+pagina_sobre <- div(
+	class = "sobre",
+	a(class = "voltar", href = "#historia", "← Voltar à reportagem"),
+	h1("Sobre este painel"),
+	p(colado("Exploração pessoal, por curiosidade, com dados públicos de ", resumo$n_municipios,
+			 " municípios da Amazônia Legal, de 2008 a ", ultimo_ano, ". Todo o código está no GitHub, em ",
+			 a(href = "https://github.com/rsilveirafh/desmatamento-amazonia", target = "_blank",
+			   "rsilveirafh/desmatamento-amazonia"), ".")),
+	h2("Fontes"),
+	tags$ul(
+		tags$li("Desmatamento de floresta: PRODES/INPE (TerraBrasilis)."),
+		tags$li("Uso e cobertura da terra: MapBiomas, coleção 11."),
+		tags$li("Internações por doenças do aparelho respiratório: SIH/SUS, DATASUS (TabNet)."),
+		tags$li("População, PIB e rebanho: IBGE (SIDRA); limites municipais: IBGE."),
+		tags$li("Lista de municípios prioritários: Seixas (2026), Zenodo, doi:10.5281/zenodo.24092794.")
+	),
+	h2("Como foi feito"),
+	tags$ul(
+		tags$li(paste("Perfis: agrupamento k-means com oito características padronizadas; o número de grupos",
+					  "saiu da silhueta, e um agrupamento hierárquico concordou em 75% dos municípios.")),
+		tags$li(paste("Risco: floresta aleatória e regressão logística para prever quem fica entre os 10% que",
+					  "mais desmatam no ano seguinte, com validação espacial (blocos de municípios) e no tempo.")),
+		tags$li(paste("Impacto da lista: estudo de evento. A comparação ingênua usa todos os municípios que nunca",
+					  "entraram; a pareada compara cada município com outro de trajetória parecida antes da entrada."))
+	),
+	h2("Ressalvas"),
+	tags$ul(
+		tags$li("O PRODES mede corte raso de floresta; não pega degradação nem a perda de cerrado."),
+		tags$li(paste0("O ano de ", ultimo_ano, " ainda não tem MapBiomas nem dados do SUS.")),
+		tags$li("Associação não é causa: os perfis e o risco descrevem padrões, não explicam por que eles existem.")
+	),
+	p("Ricardo Silveira-Filho")
+)
+
+# 3.4. Página com as três partes ----
+
+ui <- page(
+	title = "Desmatamento na Amazônia Legal",
+	lang = "pt-BR",
+	theme = bs_theme(
+		version = 5,
+		bg = "#F3F5F1", fg = "#1A2420", primary = "#C2381F",
+		base_font = font_collection("Literata", "Georgia", "serif"),
+		heading_font = font_collection("Archivo", "system-ui", "sans-serif")
+	),
+	tags$head(
+		tags$meta(name = "description",
+				  content = "Desmatamento nos 772 municípios da Amazônia Legal, de 2008 a 2026: reportagem e sala de monitoramento."),
+		tags$link(rel = "preconnect", href = "https://fonts.googleapis.com"),
+		tags$link(rel = "preconnect", href = "https://fonts.gstatic.com", crossorigin = NA),
+		tags$link(rel = "stylesheet",
+				  href = "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&display=swap"),
+		tags$link(rel = "stylesheet", href = "estilo.css"),
+		tags$script(src = "https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"),
+		tags$script(src = "graficos.js", defer = NA),
+		tags$script(src = "historia.js", defer = NA),
+		tags$script(src = "sala.js", defer = NA),
+		tags$script(src = "ficha.js", defer = NA)
+	),
+	navset_hidden(
+		id = "pagina",
+		nav_panel_hidden("historia", pagina_historia),
+		nav_panel_hidden("sala", pagina_sala),
+		nav_panel_hidden("sobre", pagina_sobre)
 	)
 )
 
@@ -261,232 +419,92 @@ ui <- page_navbar(
 
 server <- function(input, output, session) {
 
-	# 4.1. Mapa ----
-
-	output$mapa <- renderPlotly({
-		nome_indicador <- names(indicadores)[indicadores == input$indicador]
-
-		if (input$indicador == "perfil") {
-			# perfil é uma categoria: cada perfil vira um número (1, 2, 3) e uma cor
-			dados <- painel |>
-				distinct(cod_ibge, nome) |>
-				inner_join(perfis, by = "cod_ibge") |>
-				mutate(valor = match(perfil, names(cores_perfil)))
-
-			n <- length(cores_perfil)
-			escala <- lapply(seq(0, 2 * n - 1), \(i) {
-				list(floor(i / 2 + 0.5) / n, unname(cores_perfil)[min(floor(i / 2) + 1, n)])
-			})
-
-			return(
-				plot_ly(dados, type = "choropleth", source = "mapa",
-						geojson = municipios_geo, featureidkey = "properties.cod_ibge",
-						locations = ~cod_ibge, z = ~valor, customdata = ~cod_ibge,
-						zmin = 0.5, zmax = n + 0.5, colorscale = escala,
-						text = ~paste0(nome, "<br>", perfil), hoverinfo = "text",
-						marker = list(line = list(width = 0.2, color = "white")),
-						colorbar = list(tickvals = 1:n, ticktext = names(cores_perfil),
-										thickness = 12, title = list(text = ""))) |>
-					layout(geo = list(fitbounds = "locations", visible = FALSE),
-						   margin = list(l = 0, r = 0, t = 0, b = 0)) |>
-					config(displaylogo = FALSE)
-			)
-		}
-
-		if (input$indicador == "risco") {
-			dados <- painel |>
-				distinct(cod_ibge, nome) |>
-				inner_join(select(risco, cod_ibge, valor = risco_proximo_ano), by = "cod_ibge")
-			return(mapa_numerico(dados, paste("Risco em", ano_previsto), escalas$vermelho, zmax = 1))
-		}
-
-		dados <- painel |>
-			filter(ano == input$ano) |>
-			mutate(valor = .data[[input$indicador]])
-
-		# no desmatamento, poucos municípios têm valores enormes: o teto da escala
-		# fica no percentil 99,5 (de todos os anos, para comparar anos entre si) e
-		# a escala gasta mais cores nos valores baixos, para as diferenças entre a
-		# maioria dos municípios aparecerem
-		assimetricos <- c("desmat_km2", "perda_veg_nativa_km2")
-		teto <- if (input$indicador %in% c(assimetricos, "internacoes_mil_hab")) {
-			quantile(painel[[input$indicador]], 0.995, na.rm = TRUE)
-		} else {
-			NULL
-		}
-		if (input$indicador %in% assimetricos) {
-			return(mapa_numerico(dados, "km²", escalas$vermelho_forte, teto))
-		}
-		escala <- switch(input$indicador,
-						 veg_nativa_pct = escalas$verde,
-						 pastagem_pct = escalas$laranja,
-						 agricultura_pct = escalas$amarelo,
-						 internacoes_mil_hab = escalas$azul,
-						 prioritario = escalas$lista,
-						 escalas$vermelho)
-
-		mapa_numerico(dados, "", escala, teto)
+	# 4.1. Navegação ----
+	# O navegador lê o endereço (#sala, #sobre, #municipio-...) e avisa qual
+	# página foi pedida; aqui ela é mostrada, e o navegador ajusta a rolagem.
+	observeEvent(input$pagina_pedida, {
+		nav_select("pagina", input$pagina_pedida)
+		session$sendCustomMessage("pagina_mostrada", input$pagina_pedida)
 	})
 
-	# clicar num município do mapa abre a aba do município
-	observeEvent(event_data("plotly_click", source = "mapa"), {
-		clique <- event_data("plotly_click", source = "mapa")
-		if (!is.null(clique$customdata)) {
-			updateSelectizeInput(session, "municipio", selected = clique$customdata)
-			nav_select("abas", "Município")
-		}
-	})
+	# 4.2. Ficha do município ----
 
-	# 4.2. Município ----
-
-	dados_municipio <- reactive({
+	# o município escolhido (clique no mapa, na lista ou na busca)
+	ficha <- reactive({
 		req(input$municipio)
-		filter(painel, cod_ibge == as.numeric(input$municipio))
-	})
-
-	output$resumo_municipio <- renderUI({
-		d <- dados_municipio()
 		codigo <- as.numeric(input$municipio)
-		perfil <- perfis$perfil[perfis$cod_ibge == codigo]
-		risco_mun <- risco$risco_proximo_ano[risco$cod_ibge == codigo]
-		anos_lista <- d$ano[d$prioritario == 1]
-
-		layout_columns(
-			value_box("Perfil", if (length(perfil)) perfil else "—", theme = "light"),
-			value_box(paste("Risco em", ano_previsto),
-					  if (length(risco_mun)) paste0(num_br(100 * risco_mun, 0), "%") else "—",
-					  theme = "light"),
-			value_box("Na lista do MMA",
-					  if (length(anos_lista)) paste(min(anos_lista), "a", max(anos_lista)) else "nunca",
-					  theme = "light")
+		list(
+			resumo = filter(municipios, cod_ibge == codigo),
+			anos = filter(painel, cod_ibge == codigo) |> arrange(ano)
 		)
 	})
 
-	output$graf_desmat <- renderPlotly({
-		d <- dados_municipio()
-		plot_ly(d, x = ~ano) |>
-			add_lines(y = ~desmat_km2, name = "Floresta (PRODES)", line = list(color = "#b2182b")) |>
-			add_lines(y = ~perda_veg_nativa_km2, name = "Vegetação nativa (MapBiomas)",
-					  line = list(color = "#e6ab02", dash = "dot")) |>
-			layout(shapes = faixas_lista(d$ano[d$prioritario == 1]),
-				   xaxis = list(title = ""), yaxis = list(title = "km²"),
-				   legend = list(orientation = "h", y = -0.15)) |>
-			config(displaylogo = FALSE)
+	output$ficha_cabeca <- renderUI({
+		m <- ficha()$resumo
+		req(nrow(m) == 1)
+		div(h2(class = "nome", m$municipio),
+			p(class = "uf", span(m$uf), chip_perfil(m$perfil)))
 	})
 
-	output$graf_uso <- renderPlotly({
-		d <- filter(dados_municipio(), !is.na(veg_nativa_pct))
-		plot_ly(d, x = ~ano) |>
-			add_lines(y = ~veg_nativa_pct, name = "Vegetação nativa", line = list(color = verde)) |>
-			add_lines(y = ~pastagem_pct, name = "Pastagem", line = list(color = "#d95f02")) |>
-			add_lines(y = ~agricultura_pct, name = "Agricultura", line = list(color = "#e6ab02")) |>
-			layout(xaxis = list(title = ""), yaxis = list(title = "%", rangemode = "tozero"),
-				   legend = list(orientation = "h", y = -0.15)) |>
-			config(displaylogo = FALSE)
-	})
+	output$ficha_frases <- renderUI({
+		m <- ficha()$resumo
+		d <- ficha()$anos
+		req(nrow(m) == 1)
 
-	output$graf_saude <- renderPlotly({
-		d <- filter(dados_municipio(), !is.na(internacoes_mil_hab))
-		plot_ly(d, x = ~ano, y = ~internacoes_mil_hab, type = "bar",
-				marker = list(color = "#4393c3"), name = "Internações") |>
-			layout(xaxis = list(title = ""), yaxis = list(title = "por mil hab.")) |>
-			config(displaylogo = FALSE)
-	})
-
-	# 4.3. Perfis ----
-
-	output$graf_perfis <- renderPlotly({
-		dados <- painel |>
-			distinct(cod_ibge, nome) |>
-			inner_join(perfis, by = "cod_ibge")
-
-		plot_ly(dados, x = ~pastagem_pct, y = ~veg_nativa_pct, color = ~perfil,
-				colors = cores_perfil, type = "scatter", mode = "markers",
-				marker = list(size = 7, opacity = 0.7),
-				text = ~paste0(nome, "<br>", perfil,
-							   "<br>Agricultura: ", num_br(agricultura_pct), "%"),
-				hoverinfo = "text") |>
-			layout(xaxis = list(title = "Pastagem em 2023 (% do município)"),
-				   yaxis = list(title = "Vegetação nativa em 2023 (% do município)"),
-				   legend = list(orientation = "h", y = -0.12)) |>
-			config(displaylogo = FALSE)
-	})
-
-	# 4.4. Risco ----
-
-	output$graf_risco <- renderPlotly({
-		top <- risco |>
-			slice_max(risco_proximo_ano, n = 20) |>
-			mutate(nome = paste0(municipio, " (", siglas_uf[as.character(uf)], ")"),
-				   nome = reorder(nome, risco_proximo_ano),
-				   lista = if_else(prioritario == 1, "Já na lista do MMA", "Fora da lista"))
-
-		plot_ly(top, x = ~risco_proximo_ano, y = ~nome, color = ~lista,
-				colors = c("Já na lista do MMA" = "grey60", "Fora da lista" = "#b2182b"),
-				type = "bar", orientation = "h",
-				text = ~paste0(nome, "<br>Risco: ", num_br(100 * risco_proximo_ano, 0), "%",
-							   "<br>Desmatamento no último ano: ", num_br(desmat_km2), " km²"),
-				hoverinfo = "text", textposition = "none") |>
-			layout(xaxis = list(title = "Risco", tickformat = ".0%", range = c(0, 1)),
-				   yaxis = list(title = ""), legend = list(orientation = "h", y = -0.1)) |>
-			config(displaylogo = FALSE)
-	})
-
-	output$tabela_risco <- renderDT({
-		risco |>
-			transmute(Município = municipio, UF = siglas_uf[as.character(uf)],
-					  `Desmatamento no último ano (km²)` = round(desmat_km2, 1),
-					  `Na lista do MMA` = if_else(prioritario == 1, "sim", "não"),
-					  Risco = round(risco_proximo_ano, 3)) |>
-			datatable(rownames = FALSE, options = list(pageLength = 10, language = list(
-				search = "Buscar:", lengthMenu = "Mostrar _MENU_",
-				info = "_START_ a _END_ de _TOTAL_",
-				paginate = list(previous = "Anterior", `next` = "Próxima")
-			))) |>
-			formatPercentage("Risco", 0)
-	})
-
-	# 4.5. Impacto ----
-
-	output$graf_impacto <- renderPlotly({
-		# uma série por comparação, cada uma com sua cor e suas barras de erro;
-		# as duas ficam um pouco deslocadas para os intervalos não se sobreporem
-		series <- list(
-			list(letra = "A", nome = "Comparação com todos os que nunca entraram",
-				 cor = "grey", desloca = -0.12),
-			list(letra = "B", nome = "Comparação com quem teve a mesma trajetória",
-				 cor = verde, desloca = 0.12)
-		)
-
-		grafico <- plot_ly()
-		for (s in series) {
-			d <- filter(impacto, startsWith(abordagem, s$letra)) |>
-				arrange(anos_desde_entrada)
-			grafico <- add_trace(
-				grafico, data = d, x = d$anos_desde_entrada + s$desloca, y = d$estimativa,
-				type = "scatter", mode = "markers", name = s$nome,
-				marker = list(color = s$cor, size = 8),
-				error_y = list(type = "data", array = 1.96 * d$erro, color = s$cor),
-				text = paste0(d$anos_desde_entrada, " anos da entrada<br>Diferença: ",
-							  num_br(100 * (exp(d$estimativa) - 1), 0), "%"),
-				hoverinfo = "text"
-			)
+		# o último ano comparado com os municípios do mesmo perfil
+		mesmo_perfil <- filter(municipios, perfil == m$perfil)
+		posicao_perfil <- sum(mesmo_perfil$desmat_ultimo_ano > m$desmat_ultimo_ano) + 1
+		mediana_ultimo <- median(mesmo_perfil$desmat_ultimo_ano)
+		comparacao <- if (posicao_perfil <= 10) {
+			colado("o ", tags$b(paste0(posicao_perfil, "º maior")), " entre os ",
+				   nrow(mesmo_perfil), " municípios do perfil")
+		} else if (m$desmat_ultimo_ano > 1.5 * mediana_ultimo) {
+			paste0("acima da mediana do perfil (", num_br(mediana_ultimo, 1), " km²)")
+		} else if (m$desmat_ultimo_ano < mediana_ultimo / 1.5) {
+			paste0("abaixo da mediana do perfil (", num_br(mediana_ultimo, 1), " km²)")
+		} else {
+			paste0("perto da mediana do perfil (", num_br(mediana_ultimo, 1), " km²)")
 		}
 
-		grafico |>
-			layout(
-				shapes = list(
-					list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = 0, y1 = 0,
-						 line = list(color = "grey", width = 1)),
-					list(type = "line", x0 = -0.5, x1 = -0.5, yref = "paper", y0 = 0, y1 = 1,
-						 line = list(color = "grey", dash = "dash", width = 1))
-				),
-				xaxis = list(title = "Anos desde a entrada na lista (0 = ano de entrada)",
-							 dtick = 1, zeroline = FALSE),
-				yaxis = list(title = "Diferença no log(1 + desmatamento)", zeroline = FALSE),
-				legend = list(orientation = "h", y = -0.15)
-			) |>
-			config(displaylogo = FALSE)
+		# anos em que esteve na lista de prioritários
+		anos_lista <- d$ano[d$prioritario == 1]
+		lista <- if (length(anos_lista)) {
+			paste0("Esteve na lista de prioritários de ", min(anos_lista), " a ", max(anos_lista), ".")
+		} else {
+			"Nunca esteve na lista de prioritários."
+		}
+		risco <- if (!is.na(m$posicao_risco)) {
+			colado(" No ranking de risco para ", resumo$ano_previsto, ", está em ",
+				   tags$b(paste0(m$posicao_risco, "º")), ".")
+		}
+
+		div(class = "frases",
+			p(colado("Derrubou ", tags$b(paste(num_br(m$acum), "km²")), " de 2008 a ", ultimo_ano, ", o ",
+					 tags$b(paste0(m$posicao_acum, "º")), " entre os ", nrow(municipios), " municípios.")),
+			p(colado("Em ", ultimo_ano, " foram ", tags$b(paste(num_br(m$desmat_ultimo_ano, 1), "km²")),
+					 ", ", comparacao, ".")),
+			p(colado("Resta ", tags$b(paste0(num_br(m$veg), "%")), " de vegetação nativa; o pasto ocupa ",
+					 tags$b(paste0(num_br(m$past), "%")), " (MapBiomas, ", resumo$ultimo_mapbiomas, ").")),
+			p(colado(lista, risco)))
+	})
+
+	# os números dos gráficos vão para o navegador, que desenha (www/ficha.js)
+	observeEvent(ficha(), {
+		d <- ficha()$anos
+		m <- ficha()$resumo
+		req(nrow(d) > 0)
+		regua <- mediana_perfil |>
+			filter(perfil == m$perfil) |>
+			arrange(ano)
+		session$sendCustomMessage("ficha", list(
+			anos = d$ano,
+			desmat = d$desmat_km2,
+			mediana_perfil = regua$mediana,
+			veg = d$veg_nativa_pct,
+			past = d$pastagem_pct,
+			agri = d$agricultura_pct,
+			internacoes = d$internacoes_mil_hab
+		))
 	})
 }
 
