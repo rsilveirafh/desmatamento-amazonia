@@ -1462,7 +1462,7 @@
   },
   "files": {
     "app.R": {
-      "checksum": "3c70e9c5ac1fbf336bf19b240b2a19e6"
+      "checksum": "5171aa509aed0463b7938b775a485cf2"
     },
     "dados/impacto_evento.csv": {
       "checksum": "0de4cf9f89dae21348287f7f0841f688"
@@ -1480,13 +1480,13 @@
       "checksum": "3572d2485713c3db9fb4e4656e9bb35d"
     },
     "www/estilo.css": {
-      "checksum": "56e7ec56a32cc13758538127342d2e52"
+      "checksum": "d6a708f14bb22bd90a15e79dd82c4e8e"
     },
     "www/ficha.js": {
       "checksum": "e7aaa6cad5b532e612b52633c326a3f1"
     },
     "www/graficos.js": {
-      "checksum": "18e49993cf41896be0760c163cb92df0"
+      "checksum": "4609a0ad478cf50b43482b437f501e85"
     },
     "www/historia.js": {
       "checksum": "823e4dc0f1738e01cce881d39c9f3a72"

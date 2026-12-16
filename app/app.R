@@ -85,8 +85,11 @@ pareada <- impacto[2, ]
 # 2. Funções acessórias ----
 
 # 2.1. Números no padrão brasileiro (1.234,5)
+# (arredonda o 5 para cima, como o navegador; o round() do R arredonda o 5
+# para o par, e 74,5 viraria 74 no texto e 75 no gráfico)
 num_br <- function(x, digitos = 0) {
-	formatC(round(x, digitos), format = "f", digits = digitos, big.mark = ".",
+	arredondado <- floor(x * 10^digitos + 0.5) / 10^digitos
+	formatC(arredondado, format = "f", digits = digitos, big.mark = ".",
 			decimal.mark = ",")
 }
 

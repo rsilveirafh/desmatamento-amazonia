@@ -133,7 +133,9 @@ Painel.curva = (alvo, { largura = 900, altura = 320, tinta = "#1A2420", grade = 
 	const pontos = svg.append("g").selectAll("g").data(marcas).join("g");
 	pontos.append("circle").attr("cx", x).attr("cy", a => y(valor(a))).attr("r", 4.5)
 		.attr("fill", cor).attr("stroke", "#fff").attr("stroke-width", 2);
-	pontos.append("text").attr("x", x).attr("y", a => y(valor(a)) - 12)
+	// nos vales (como 2012 e o último ano), o rótulo vai embaixo, longe da linha
+	const vale = a => [a - 1, a + 1].every(b => !ANOS.includes(b) || valor(b) >= valor(a));
+	pontos.append("text").attr("x", x).attr("y", a => y(valor(a)) + (vale(a) ? 26 : -12))
 		.attr("text-anchor", a => (a === ANOS[0] ? "start" : a === ANOS.at(-1) ? "end" : "middle"))
 		.attr("class", "rotulo").attr("fill", tinta).text(a => `${f0(valor(a))} km²`);
 	// régua e dica ao passar o ponteiro
